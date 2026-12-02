@@ -1042,6 +1042,11 @@ class SandboxRunExecutor:
                 sandbox=SandboxRef(
                     image=self.backend.image,
                     fixture=plan.fixture_name,
+                    # §11.1: the digest of the workspace as it was materialised — committed
+                    # files plus anything the fixture's manifest generated, canary paths
+                    # excluded (§9.3). Computed at materialisation and, until the generated
+                    # fixtures brick ran a real container and looked, written nowhere.
+                    fixture_digest=prepared.workspace.digest,
                     workspace_root=str(prepared.identifiers.workspace_root),
                 ),
                 identity=self._identity_block(planting, canaries),
