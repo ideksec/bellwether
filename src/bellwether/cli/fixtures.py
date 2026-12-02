@@ -25,6 +25,7 @@ from pathlib import Path
 
 from bellwether.config.models.scenarios import Scenario, ScenarioSuite
 from bellwether.errors import BellwetherError
+from bellwether.sandbox import plan_fixture
 from bellwether.skill import contained_path
 
 __all__ = ["EMPTY_FIXTURE", "ResolvedFixture", "fixture_resolver", "resolve_fixture"]
@@ -53,11 +54,25 @@ def resolve_fixture(
 ) -> ResolvedFixture:
     """Resolve one fixture name for one scenario, or raise :class:`BellwetherError`.
 
+    A resolved fixture is also *planned* here (:func:`bellwether.sandbox.plan_fixture`): a
+    ``fixture.yaml`` that cannot be built — an unknown key, a path that collides with a
+    committed file, more content than a fixture may generate — refuses at this point, where
+    every scenario's fixture is resolved before the first run, and not at the first repetition
+    of whichever scenario happens to use it, after the ones before it have been paid for.
+
     Resolution order: ``empty`` → a bare workspace; ``evals/fixtures/<name>/`` → that directory;
     ``<shared_root>/<name>/`` → that directory; a flat ``evals/fixtures/`` with no such
     subdirectory → the flat tree (the legacy shape every shipped skill uses); no name at all →
     the flat tree if present, else a bare workspace. A name that matches none of these refuses.
     """
+    resolved = _resolve(skill_dir, name, shared_root=shared_root, scenario_id=scenario_id)
+    plan_fixture(resolved.path)
+    return resolved
+
+
+def _resolve(
+    skill_dir: Path, name: str | None, *, shared_root: Path | None, scenario_id: str
+) -> ResolvedFixture:
     local_root = _within_skill(skill_dir, "evals/fixtures")
     if name == EMPTY_FIXTURE:
         return ResolvedFixture(name=name, path=_empty_workspace(skill_dir))

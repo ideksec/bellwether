@@ -23,13 +23,17 @@ from pathlib import Path
 
 import pytest
 
-from bellwether.sandbox import fixture_digest
+from bellwether.sandbox import fixture_digest, fixture_source_digest
 from bellwether.skill.digests import merkle_digest, read_file_records
 
 #: The identity functions under test: name → (tree → digest).
 IDENTITIES: dict[str, Callable[[Path], str]] = {
     "skill payload (§6.3, §19.2)": lambda root: merkle_digest(read_file_records(root)),
     "fixture tree (§9.1, §19.2)": fixture_digest,
+    # The run cache's key for a fixture (§19.2), computed from the fixture's plan before any
+    # workspace exists. It shares the entry format with the one above; it is in this corpus
+    # so that sharing is a tested fact and not a reading of the code.
+    "fixture source, as planned (§9.1 step 1, §19.2)": fixture_source_digest,
 }
 
 

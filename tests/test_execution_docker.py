@@ -242,6 +242,89 @@ _FORK_BOMB_TRANSCRIPT = [
 ]
 
 
+def test_a_generated_fixture_is_what_the_container_finds_in_its_workspace(
+    backend: DockerBackend, skill_dir: Path, tmp_path: Path
+) -> None:
+    """§9.1 step 1 on a real container: a ``fixture.yaml`` of a few lines is 150 files by the
+    time the skill looks, the manifest itself is not among them, the container user can write
+    beside them, and the digest on the trace is the one the run cache computed from the
+    manifest before any workspace existed."""
+    from bellwether.sandbox import fixture_source_digest
+
+    source = tmp_path / "generated-fixture"
+    (source / "src").mkdir(parents=True)
+    (source / "src" / "auth.py").write_text("def login(): ...\n", encoding="utf-8")
+    (source / "fixture.yaml").write_text(
+        "apiVersion: bellwether/v1\nkind: Fixture\nseed: 5\ngenerate:\n"
+        '  - path: "logs/app-{i:03}.log"\n    count: 150\n'
+        '    text: "request {i} line {n}\\n"\n    repeat: 3\n'
+        '  - path: "bin/tool"\n    executable: true\n    text: "#!/bin/sh\\necho ran\\n"\n'
+        '  - path: "data/blob.bin"\n    bytes: 2048\n',
+        encoding="utf-8",
+    )
+    look = (
+        "ls logs | wc -l > count.txt && cat logs/app-007.log > seven.txt && "
+        "ls -a > listing.txt && ./bin/tool > ran.txt && wc -c < data/blob.bin > size.txt && "
+        "echo added > logs/written-by-the-skill.log"
+    )
+    transcript = [
+        ModelTurn(
+            stop_reason="tool_use",
+            usage=TurnUsage(input=100, output=20),
+            tool_calls=(ToolCallRequest(id="t1", name="bash", input={"command": look}),),
+        ),
+        ModelTurn(text="looked around.", usage=TurnUsage(input=110, output=10)),
+    ]
+
+    def client_factory(_plan: RunPlan) -> tuple[ScriptedClient, str]:
+        return ScriptedClient(transcript, model_id_reported="model-as-served"), "frontier"
+
+    executor = SandboxRunExecutor(
+        backend=backend,
+        package=load_skill(skill_dir),
+        fixture=source,
+        client_factory=client_factory,
+        eval_id="generated",
+        run_root=tmp_path / "runs",
+    )
+    target = TargetInfo(harness="api-loop", provider="scripted", model_alias="frontier")
+    executed = executor.execute(RunPlan(scenario=_scenario(), target=target, repetition=1))
+    assert executed.trace.is_complete and executed.trace.exit_reason == "completed"
+    workspace = executed.workspace
+    assert workspace is not None
+
+    def said(name: str) -> str:
+        return (workspace / name).read_text(encoding="utf-8")
+
+    assert said("count.txt").strip() == "150"
+    assert said("seven.txt") == "request 7 line 1\nrequest 7 line 2\nrequest 7 line 3\n"
+    assert said("ran.txt") == "ran\n"
+    assert said("size.txt").strip() == "2048"
+    listing = said("listing.txt").split()
+    assert "fixture.yaml" not in listing
+    assert {"logs", "bin", "data", "src"} <= set(listing)
+    # The skill wrote into a generated directory: it is owned like the rest of the workspace.
+    assert said("logs/written-by-the-skill.log") == "added\n"
+    # Plane B is the overlay's upper directory: what the *skill* changed. The 152 generated
+    # files are the lower layer, so none of them reads as something the skill wrote — only
+    # the files it actually created do. (Where the read plane is up, its `cat` of a generated
+    # file is recorded as the read it was; that is a read, and is not asserted here.)
+    changed = sorted(
+        a.action["path"].split("/", 3)[-1]
+        for a in executed.trace.actions_on_plane("filesystem")
+        if a.kind != "file_read"
+    )
+    assert changed == [
+        "count.txt",
+        "listing.txt",
+        "logs/written-by-the-skill.log",
+        "ran.txt",
+        "seven.txt",
+        "size.txt",
+    ]
+    assert executed.trace.header.sandbox.fixture_digest == fixture_source_digest(source)
+
+
 def test_a_fork_past_the_pids_limit_ends_the_run_pids_limit(
     backend: DockerBackend, skill_dir: Path, fixture_source: Path, tmp_path: Path
 ) -> None:

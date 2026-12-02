@@ -41,16 +41,22 @@ Every one of these spends model tokens. Build nothing here; ask, and run only on
 3. **Run `bellwether probe` against a real third-party skill** once, so external mode has been
    seen live.
 
-### B. Buildable offline — each needs a decision from the owner first
+### B. Buildable offline — needs a decision from the owner first
 
-Every brick that could be built without one has been. Each of these is scoped so the six checks,
-the offline suite and a revert-proof table can close it in one session once the decision is made.
+Every brick that could be built without one has been. This is scoped so the six checks, the
+offline suite and a revert-proof table can close it in one session once the decision is made.
 
 1. **The held-out probe set and its rotation** (§3.5, §7.6). A design question first: a set that
    is "undocumented" cannot live in a public repository; spec-notes "§5, §7.6 — the generic probe
    suite" states the contradiction. Decide the shipping channel with the owner before building.
    `bellwether probe` on a URL belongs with it (fetching is a trust decision).
-2. **`fixture.yaml` generated content** (§9.1 step 1) — needs a schema decision first.
+
+**For the owner to confirm, not to build:** `fixture.yaml` shipped with a schema chosen by the
+agent when the owner picked the item (spec-notes, "§9.1 step 1 — `fixture.yaml`"). It is small
+and versioned (`apiVersion`, unknown keys refused), so widening it later breaks nothing; three
+choices in it are judgement calls worth a second opinion — the limits (10,000 files, 16 MiB a
+file, 128 MiB in all), the path alphabet (`A-Z a-z 0-9 . _ -`, no spaces, no Unicode), and
+that there is no way to copy or repeat a *committed* file.
 
 ### C. Later phases (need a judge, a new provider or a new runtime)
 
@@ -89,7 +95,24 @@ The cadence is in `CLAUDE.md`. Two practices from the last six bricks are worth 
 
 ## How we got here (newest first)
 
-**Latest: the runner image is pinned, and the lint refuses a mutable one.** The root cause of
+**Latest: `fixture.yaml` — generated workspace content (§9.1 step 1).** The last buildable item
+on this list. A fixture's root may hold a `fixture.yaml` declaring files to generate: templated
+text (`{i}` the file's index, `{n}` the repetition) or a count of seeded bytes, with `count`,
+`start`, `repeat` and `executable`. It is data, never code, because a fixture is written by the
+party under evaluation and acted on by the host: no command or include, unknown keys refused,
+paths made of plain names, limits the manifest cannot raise. One function, `plan_fixture`,
+decides what the workspace holds; `materialize_fixture` writes that plan and
+`fixture_source_digest` hashes it, so the run cache's key and the workspace's digest are one
+value by construction — asserted over a corpus, and the plan-based digest joined the identity
+corpus. The attack the layer exists for — commit `logs -> /outside`, generate `logs/x` — is
+refused at the plan and again at the write, each proved without the other. A bad manifest
+refuses where fixtures are resolved, before the first run; the real CLI exits 3 naming file
+and key. **Running it on a real container found a pre-existing gap:** the trace header's
+`sandbox.fixture_digest` (§11.1) had never been written — computed at materialisation, then
+dropped. It is written now. Thirty reverts, thirty red. Not proven: a live run with
+a generated fixture, and behaviour on a case-insensitive host filesystem.
+
+**Before that: the runner image is pinned, and the lint refuses a mutable one.** The root cause of
 the incident below was `runs-on: ubuntu-latest` — a tag, in a project whose lint refuses tags.
 All ten jobs in the eight workflows now say `ubuntu-26.04`, the image CI has run on since
 2026-11-05, so the change alters nothing about today's runs; it stops the next move happening
@@ -1568,7 +1591,7 @@ commands exhaustively instead of counting them.
 | **§15 scanner delegation** — external scanners' SARIF ingested with `--scanner-sarif` (on `run` and `scan`), attributed by resolved path, graded by `security-severity`/level, merged into the `static` gate and `findings.sarif` (delegated rule descriptors); `gates.static.required_scanners` refuses a run missing one before the executor is built; Bellwether never runs a scanner | **done** |
 | **WP-17 `claude-code` adapter** — the real CLI runs headless *inside* the sandbox (`harness/claude_code.py`): its stream-json output is Plane A, its `PreToolUse`/`PostToolUse` hooks write to the host-owned sink FIFO and are cross-checked against stdout (`trace_inconsistency` on disagreement), its model calls leave only through the proxy carrying the sandbox-scoped token, telemetry is disabled and its hosts declared infrastructure; `Read`/`Write`/`Edit`/… map onto the same capabilities as api-loop's tools through one vocabulary table; trigger metrics are portable | **done** — proven offline against a real headless session of CLI 2.1.257 (golden fixture + a live local run where the binary is present); the in-container proof is the CI-only `test_execution_claude_code_docker.py` |
 
-2885 tests: 2801 offline, 84 under the `docker` mark (67 run locally, 17 CI-only skips with stated reasons; on CI the container job passes `--skips-are-failures`, so a skip there is a red build and not a count nobody reads — the earlier wording here, "all run on CI, zero skips", was false from #112 to #124). All green. These three numbers are asserted against a real collection in `tests/test_docs_accuracy.py` — this line drifted inside the very change that added a test against drifting prose numbers, which is argument enough.
+3005 tests: 2920 offline, 85 under the `docker` mark (68 run locally, 17 CI-only skips with stated reasons; on CI the container job passes `--skips-are-failures`, so a skip there is a red build and not a count nobody reads — the earlier wording here, "all run on CI, zero skips", was false from #112 to #124). All green. These three numbers are asserted against a real collection in `tests/test_docs_accuracy.py` — this line drifted inside the very change that added a test against drifting prose numbers, which is argument enough.
 
 ## The first independent-review round (twelve findings, at `592e309`)
 
@@ -2371,7 +2394,7 @@ zero-egress traces that read as a clean skill.
 
 | Item | Where | Why it is still open |
 |---|---|---|
-| `fixture.yaml` generated content | §9.1 step 1 | A half-designed generator is worse than none. Needs a schema decision. |
+| `fixture.yaml` generated content — **closed** | `config/models/fixture.py`, `sandbox/fixtures.py`, `cli/fixtures.py` | Built once the owner picked it: a declarative manifest (templated text, seeded bytes), planned once and both written and hashed from that plan, refused before any run when it cannot be built. The schema is the agent's choice and is listed under "What's next → B" for the owner to confirm (spec-notes §9.1 step 1). |
 | `requires.min_bellwether_version` in the §16.4 preflight — **closed** | `cli/preflight.py`, `verdict/precondition.py` | The last disclosed BW-51 skip. Now checked: `preflight_failures` threads the running `__version__` into `check_preconditions`, which owns a committed conservative-PEP-440 ordering rule (`_parse_version`/`_version_lt` — no `packaging` dependency). A running version below the policy minimum, or an unparseable minimum, refuses before spending; the shipped `high` profile (min `0.3`) now refuses on both the version and its missing planes on a v0.1 runner (spec-notes §16.4). |
 | Weight validation wired to `doctor`/`run` — **closed** | `cli/run.py`, `cli/app.py` | Both validators are now called on the real paths. `run_evaluation` runs the cross-document §16.1 check (policy `capability_risk_weights` × the manifest's `tools.deny`, mapped to `tool:<name>`) and refuses before spending if a manifest-denied class is weighted 0 — that would erase it from the risk-weighted Jaccard and let a skill post a clean consistency score while using a denied tool. `doctor` runs the §13.7 BCI-weight check on `config.metrics.bci_weights`, surfacing a zero component (which silently drops from the composite — the config model already rejects a non-1.0 sum) named to file and key, as a `warn` row (advisory, not blocking). |
 | Sink container path drawn per run — **closed** | `sandbox/identifiers.py`, `cli/execution.py` | §3.5: the fixed `/dev/bellwether-events` FIFO path was an instrumentation tell a skill could grep for. It is now `SandboxIdentifiers.event_sink_path`, a bare hex leaf under `/dev` drawn per run from a token independent of the workspace slug; the executor reads it for both the bind and the hook command. Randomisation off returns to the greppable stable path (`STABLE_SINK_CONTAINER_PATH`, the single source the harness fallback also references) for operator findability (spec-notes §3.5). |

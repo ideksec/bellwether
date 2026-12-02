@@ -70,7 +70,7 @@ from bellwether.harness import (
     SamplingSpec,
     build_model_client,
 )
-from bellwether.sandbox import fixture_digest, plugin_bundle_digest
+from bellwether.sandbox import fixture_source_digest, plugin_bundle_digest
 from bellwether.scan import (
     ScanReport,
     merge_external,
@@ -494,6 +494,17 @@ def run_evaluation(
         # with no proxy is a different observation from one captured behind it (§19.2).
         observability = observability_key(config, run_limits=configured_limits)
 
+        # The fixture as it will be *materialised* — committed files plus whatever its
+        # fixture.yaml generates (§9.1) — not the source directory as it sits on disk: a
+        # manifest of a few lines can stand for megabytes of workspace, and the key has to
+        # describe the workspace. Computed once per fixture; every repetition shares it.
+        source_digests: dict[Path, str] = {}
+
+        def digest_of(source: Path) -> str:
+            if source not in source_digests:
+                source_digests[source] = fixture_source_digest(source)
+            return source_digests[source]
+
         def inputs_for(plan: RunPlan) -> CacheKeyInputs | None:
             harness_version = harness_versions.get(plan.target.harness)
             if harness_version is None:
@@ -503,9 +514,7 @@ def run_evaluation(
                 scenario_id=plan.scenario.id,
                 scenario_digest=scenario_content_digest(plan.scenario),
                 target_slug=plan.target.slug,
-                fixture_digest=fixture_digest(
-                    plan.fixture if plan.fixture is not None else fixture
-                ),
+                fixture_digest=digest_of(plan.fixture if plan.fixture is not None else fixture),
                 harness=plan.target.harness,
                 harness_version=harness_version,
                 model_id=model_id_by_slug[plan.target.slug],

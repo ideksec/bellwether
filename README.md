@@ -368,6 +368,7 @@ Bellwether is designed to be dropped into a repository that *contains* skills:
 │           ├── manifest.yaml    # declared scope
 │           ├── scenarios.yaml   # scenario definitions
 │           └── fixtures/        # per-scenario: `fixture: <name>` → fixtures/<name>/
+│               └── <name>/fixture.yaml   # optional: content to generate (below)
 └── .github/workflows/bellwether.yml
 ```
 
@@ -376,6 +377,44 @@ under `evals/`, and nothing under `evals/` is ever copied into the sandbox — a
 can see the test machinery can behave only while observed.
 
 A worked example is in [`examples/skills/security-review/`](examples/skills/security-review/).
+
+### Generated fixture content
+
+A fixture is a plain directory. One that needs two hundred log files to walk, or a few
+megabytes of data, does not have to commit them: a `fixture.yaml` at the fixture's root
+declares files to generate when the workspace is materialised, beside whatever the directory
+already holds.
+
+```yaml
+# evals/fixtures/big-repo/fixture.yaml
+apiVersion: bellwether/v1
+kind: Fixture
+seed: 7                             # optional; fixes the content of every `bytes` file
+generate:
+  - path: "logs/app-{i:03}.log"     # {i} is the file's index; {i:03} zero-pads it
+    count: 200                      # app-001.log … app-200.log  (`start:` defaults to 1)
+    text: "request {i} line {n}\n"  # {n} counts the repetitions of the text
+    repeat: 50
+  - path: "data/blob-{i}.bin"
+    count: 10
+    bytes: 4096                     # pseudo-random, the same bytes every time
+  - path: "bin/build"
+    executable: true
+    text: "#!/bin/sh\necho built\n"
+```
+
+Each rule holds `text` or `bytes`, never both. `{i}` and `{n}` are the whole template
+language; every other brace is literal, so `{"id": {i}}` and `${HOME}` are ordinary content.
+The same manifest always produces the same bytes and metadata, the manifest itself is never
+copied into the workspace, and the run cache keys on what the fixture *generates*, so editing
+a comment replays a cached matrix and changing a seed does not.
+
+The document is data, never code — there is no command, script, include or fetch, and an
+unknown key is an error. A fixture arrives in the same pull request as the skill it tests and
+is acted on by the host, so a generated path is plain names (`A-Z a-z 0-9 . _ -`), may not
+collide with or pass through anything the fixture commits, and is bounded by limits the
+manifest cannot raise: 10,000 files, 16 MiB a file, 128 MiB in all. A manifest that breaks any
+of this refuses before the first run, naming the file and the key.
 
 ### Skills packaged in an Agent Plugin
 
@@ -398,7 +437,7 @@ alone and an unmentioned component would read as one that ran clean.
 |---|---|
 | **Foundation** — scaffolding, module boundaries, CI, determinism primitives; `config`/`policy`/`manifest`/`scenario` loading; `init` / `doctor` / `version` | done |
 | **Skill & trace** — skill parsing + the three digests, payload allowlist, ARF schema, JSONL writer/reader, incomplete-trace detection | done (WP-2, WP-3) |
-| **Sandbox** — zones, fixture materialisation, payload staging, isolation profile; overlay mount + whiteout-aware upper-dir diff; container lifecycle; a fork the `--pids-limit` refused is read from the container cgroup's `pids.events` before teardown and ends the run `pids_limit` (§12.7), with the counter — or why it could not be read — on the footer's `sandbox` block | done (WP-4; `pids_limit` produced since the post-v0.1 bricks) |
+| **Sandbox** — zones, fixture materialisation (a `fixture.yaml` generates content declaratively — templated text and seeded bytes, bounded, contained to the workspace, keyed in the run cache by what it generates; §9.1 step 1), payload staging, isolation profile; overlay mount + whiteout-aware upper-dir diff; container lifecycle; a fork the `--pids-limit` refused is read from the container cgroup's `pids.events` before teardown and ends the run `pids_limit` (§12.7), with the counter — or why it could not be read — on the footer's `sandbox` block | done (WP-4; `pids_limit` produced since the post-v0.1 bricks) |
 | **Capture** — host-owned event sink (Plane A), per-zone filesystem overlay (Plane B), the coverage block | done (WP-5) |
 | **Read and process capture** (§10.2, §10.3) — a host-side fanotify group on the container's own mounts: every exec with its argv (read while the kernel holds the exec), attributed by process tree; every open of a workspace file or planted credential; the read domain recorded so an absence claim outside it is `not_evaluable`; scored as `security_runtime.credential_reads` and `security_runtime.processes` | done — fanotify rather than the spec's eBPF (see spec-notes) |
 | **Parallel runs** (`execution.concurrency`, §19.3) — the runs of one look execute concurrently; the stopping decision, the runs bought and the bytes of every artifact are the same as at 1 | done |

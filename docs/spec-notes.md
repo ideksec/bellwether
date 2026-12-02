@@ -6883,3 +6883,248 @@ That entry records the first honest `container` run (83 passed, 1 failed) and th
 was merged before the run that confirmed it. For the record: on PR #125's final head, `fa86341`,
 the `container` job's summary line was `84 passed, 2767 deselected in 178.31s (0:02:58)` — every
 container test, none skipped, with `tests/test_sidecar_docker.py ....` among them.
+
+## §9.1 step 1 — `fixture.yaml`: generated workspace content
+
+The spec gives this one sentence: "support a `fixture.yaml` for generated content (e.g. 'create
+200 files matching this pattern') so large fixtures need not be committed." It was left open
+through v0.1 with the note "a half-designed generator is worse than none; needs a schema
+decision". The owner picked the item; the schema below is the agent's, and STATUS lists the
+judgement calls in it for the owner to confirm.
+
+### The format
+
+A regular file named `fixture.yaml` at the root of a fixture directory — a named
+`evals/fixtures/<name>/`, a shared `.bellwether/fixtures/<name>/`, or the flat legacy
+`evals/fixtures/`:
+
+```yaml
+apiVersion: bellwether/v1
+kind: Fixture
+seed: 7                             # optional, default 0
+generate:
+  - path: "logs/app-{i:03}.log"
+    count: 200                      # default 1
+    start: 1                        # default 1
+    executable: false               # default false
+    text: "request {i} line {n}\n"
+    repeat: 50                      # only with text; default 1
+  - path: "data/blob-{i}.bin"
+    count: 10
+    bytes: 4096
+```
+
+Each rule generates `count` files, indexes `start` to `start + count - 1`, each holding either
+`text` (UTF-8, written `repeat` times) or `bytes` (that many pseudo-random bytes). Generated
+files sit beside whatever the directory commits; the manifest itself is never copied into the
+workspace (§3.5: Bellwether's own files are a tell).
+
+### Data, never code — and why each restriction is there
+
+A scenario file "arrives in the same pull request as the skill under test" (§7.2), and so does
+its fixture. The manifest is therefore written by the party being evaluated and acted on by the
+**host**, before any sandbox exists. Every choice follows from that:
+
+- **No command, script hook, include, copy or fetch.** The obvious generator — "run this
+  script" — is arbitrary code execution on the evaluator by evaluated content. Unknown keys are
+  refused (`extra="forbid"`), so `run:`, `script:`, `command:`, `url:`, `source:` and `mode:`
+  are errors and not settings that are silently not applied.
+- **The template language is two tokens.** `{i}` (the file's index) and `{n}` (the repetition,
+  text only), each optionally zero-padded as `{i:04}`. Substitution is this module's own regular
+  expression; `str.format` is never called on a manifest's string, because Python's format
+  mini-language on an attacker's template is attribute access. Every other brace is literal, so
+  `{"id": {i}}` and `${HOME}` are ordinary content. A *near-miss* of a token (`{i:4}`,
+  `{i:04d}`, `{n}` in a path) is refused by name: left as literal text it would be a typo that
+  silently changes what a fixture contains.
+- **Limits are constants the manifest cannot raise**: 64 rules, 10,000 generated files, 16 MiB
+  a file, 128 MiB in all, a 256 KiB manifest, a 64 KiB template, paths of at most 16 parts and
+  512 characters. They are checked by arithmetic on the manifest — an upper bound on each
+  file's size, never under the rendered size — so a manifest asking for terabytes is refused in
+  the time it takes to multiply, and again on the rendered bytes.
+- **A generated path is plain names.** After rendering, every component is one or more of
+  `A-Z a-z 0-9 . _ -` and is not made of dots alone. That is an allowlist, and absolute paths,
+  `..`, empty components, backslashes, NUL, spaces, shell and glob characters and Unicode are
+  refused by not being it; the test corpus holds twenty-seven such spellings and the rule names
+  none. (The first version refused `.` and `..` as a listed exception to the character class.
+  The revert table showed that clause was the only thing between `..` and acceptance, which is
+  what a list looks like; it is now a property of the pattern — "not only dots".)
+
+### The containment that is not about spelling
+
+A clean path is not enough. Materialisation copies the fixture's committed files first,
+symlinks as symlinks. A fixture that commits `logs -> /somewhere/outside` and generates
+`logs/owned.txt` has a perfectly plain generated path, and a host that joins and writes has
+written outside the workspace, as the evaluator's own user.
+
+`plan_fixture` refuses on the *shape of the tree*: a generated path may not be, and none of its
+parents may be, anything the fixture commits as a file or a link, or anything another rule
+generates. Then `materialize_fixture` asks the filesystem the same question at the moment of
+writing: the parent must still resolve inside the workspace, and the file is opened
+`O_CREAT | O_EXCL | O_NOFOLLOW`.
+
+Each layer was shown to hold without the other. With the plan's parent check reverted (row F6)
+the attack was run by hand: the write refused with "resolves outside the workspace" and the
+outside directory stayed empty. With the plan bypassed by a test that hands the writer a plan
+that should have been refused, the write-time checks refuse a path under a committed link and a
+path that already exists (rows F7, F8).
+
+### One plan, written and hashed
+
+The run cache keys on `fixture_digest` (§19.2) and computes it *before* a workspace exists; the
+workspace's digest is computed after materialising. Until now both were the digest of the same
+directory tree. With a manifest they are not: the source is a few lines of YAML and the
+workspace is megabytes.
+
+`plan_fixture(source)` is the single place that decides what a workspace holds — committed
+entries minus the manifest, plus generated files. `materialize_fixture` writes that plan.
+`fixture_source_digest` hashes it, without writing anything, through `_digest_entries`, the same
+entry format (`FIXTURE_DIGEST_FORMAT/2`) the on-disk digest uses. So the cache key and the
+workspace digest are equal by construction, and that is asserted over a corpus of fixtures
+(plain, generated, mixed with links and executables, empty) and not left to two code paths
+staying in step. `fixture_source_digest` also joined `tests/test_identity_discrimination.py`.
+
+Three consequences, each tested:
+
+- **Existing cache keys do not move.** For a fixture with no manifest the plan-based digest is
+  the on-disk digest.
+- **The digest follows the workspace, not the manifest's text.** Editing a comment in
+  `fixture.yaml` replays a cached matrix; changing the seed, a template, a count, a path or an
+  executable bit executes it again (`tests/test_run.py`, at `run_evaluation`).
+- **`fixture_digest` reads no manifest.** It also digests plugin bundles and materialised
+  workspaces, where a file called `fixture.yaml` is a file.
+
+Byte content is SHA-256 in counter mode over (a format tag, the seed, the file's workspace
+path), written out in `sandbox/fixtures.py` and recomputed independently in the test. It does
+not use `random`: §24 wants the same input to give the same bytes, and "whatever this
+interpreter's Mersenne Twister does" is not a specification.
+
+### Refused before spending
+
+`resolve_fixture` now plans the fixture it resolves. `run_evaluation` resolves every scenario's
+fixture before the first run, so a manifest that cannot be built refuses there — not at the
+first repetition of whichever scenario uses it, after the scenarios ahead of it were paid for.
+Run through the real CLI against a scratch copy of an example skill (with a placeholder key; no
+provider key exists in the development environment):
+
+```
+bellwether run [workspace-stats]: workspace-stats/evals/fixtures/docs-repo/fixture.yaml: 1 problem
+  generate[1].shell: unknown field 'shell'
+      known fields: bytes, count, executable, path, repeat, start, text
+```
+
+```
+  generate[0].path: 'README.md' is already a committed file or link in this fixture
+```
+
+Exit 3 both times, no output directory created. One thing that trial showed and is left as it
+is: the provider-key check runs before fixture resolution, so on a host with no key the key is
+the error reported and the manifest's problem is not reached until the key is there.
+
+### What running it found: the header never carried `fixture_digest`
+
+The real-container test asserts the trace header's `sandbox.fixture_digest` equals the
+plan-based digest. It failed with `fixture_digest=None`. §11.1's header shows the field, the
+model declares it, `prepare_sandbox` computes it at materialisation — and
+`SandboxRunExecutor` built `SandboxRef(image=…, fixture=…, workspace_root=…)` without it. Every
+trace this project has written has had a null fixture digest.
+
+It is written now (`fixture_digest=prepared.workspace.digest`, canary paths excluded per §9.3).
+This is a change to every new trace header, in a field the schema already had. It was found
+only because a test asked the artifact, on a real container, for a value two docstrings said
+was there.
+
+The same test's first run also failed on an assertion of mine that was wrong: it expected no
+filesystem-plane action to name a generated file, and the read plane had correctly recorded the
+skill's `cat` of one as a `file_read`. The assertion now checks what the skill *changed* — six
+files, none generated — which is the property that matters: 152 generated files are the
+overlay's lower layer and do not read as something the skill wrote.
+
+### Revert-proving
+
+Each change reverted alone; `tests/test_fixture_manifest.py` and the fixture tests in
+`tests/test_run.py` run (the container test for F26); the file restored.
+
+| | Reverted | Result |
+|---|---|---|
+| F1 | the manifest is copied into the workspace (and hashed) | red — 6 failing, among them `test_a_manifest_generates_what_it_says_and_stays_out_of_the_workspace` and the run-cache test |
+| F2 | nothing generated is written | red — 11 failing |
+| F3 | generated files keep the metadata they were written with | red — `test_generated_files_get_the_same_normalised_metadata_as_copied_ones`, the digest-equality corpus, the ownership test |
+| F4 | the cache key is the digest of the source directory as it sits on disk | red — `test_the_run_cache_keys_on_the_workspace_a_fixture_manifest_generates`, `test_a_fixture_manifest_that_cannot_be_built_refuses_before_any_run` |
+| F5 | resolving a fixture does not plan it | red — `test_resolving_a_fixture_refuses_a_manifest_that_cannot_be_built`, `test_the_flat_legacy_layout_and_the_default_are_planned_too` |
+| F6 | the plan lets a generated path pass through a committed file or link | red — `test_a_generated_file_cannot_be_written_through_a_committed_link`, 3 collision cases. **By hand under this revert: the write still refused; nothing was written outside.** |
+| F7 | the write does not ask whether the parent is still inside the workspace | red — `test_the_write_refuses_what_a_wrong_plan_would_have_allowed` |
+| F8 | the write may replace an existing file (no `O_EXCL`) | red — the same test |
+| F9 | a generated path may equal a committed or generated file | red — 4 failing |
+| F10 | a generated path may equal a directory | red — 3 collision cases |
+| F11 | text is stripped like every other document's strings | red — `test_whitespace_in_text_is_content`, the main generation test |
+| F12 | a path component may be anything without a slash | red — 12 cases of the path corpus |
+| F13 | names made of dots alone are not refused (character class kept) | red — 12 failing: the dot cases, and every wiring test whose bad manifest is `../…` |
+| F14 | no limit on total generated bytes | red — 1 case of `test_the_limits_refuse_before_anything_is_rendered` |
+| F15 | no limit on the number of generated files across rules | red — 1 case |
+| F16 | no limit on one text file's size | red — 1 case |
+| F17 | a near-miss token is left in the output as literal text | red — 4 schema cases |
+| F18 | an empty `generate` is accepted | red — 1 schema case |
+| F19 | unknown keys are ignored, not refused | red — 4 schema cases (`command`, `source`, `url`, `mode`) |
+| F20 | a manifest that is a link or a directory is followed or skipped | red — `test_a_manifest_that_is_a_link_or_a_directory_is_refused` |
+| F21 | the manifest's size is not bounded before parsing | red — `test_an_oversized_manifest_is_refused_unparsed` |
+| F22 | the seed is not in the byte stream | red — 3 failing, the run-cache test among them |
+| F23 | the path is not in the byte stream | red — `test_the_byte_stream_is_the_documented_one_and_depends_on_seed_and_path` |
+| F24 | the source digest ignores exclusions | red — `test_the_source_digest_honours_the_same_exclusions` |
+| F25 | the source digest ignores a generated file's executable bit | red — the digest-equality corpus, the digest-follows-the-workspace test |
+| F26 | the trace header carries no fixture digest (as before this brick) | red — the real-container test |
+| F27 | `{n}` is accepted in a path | red — 1 schema case |
+| F28 | a rule whose path has no `{i}` may still ask for several files | red — 1 schema case |
+| F29 | the rendered bytes are not checked against the per-file limit | red — `test_a_file_that_renders_past_the_limit_is_refused_even_if_its_manifest_was_admitted` |
+| F30 | a generated file is created at the workspace's mode, not private | red — `test_a_generated_file_is_private_until_it_is_normalised` |
+
+Notes on the table, so it is not read as stronger than it is:
+
+- **F19** reverts only the entry model's strictness. The top-level keys (`run:`, `script:`) are
+  refused by the shared `StrictModel` base, which this brick did not write and the revert did
+  not touch; two of the six unknown-key cases stayed green under it for that reason.
+- **F14–F16, F18, F27, F28** are each red by exactly one parametrised case. One case is what
+  each of those rules has.
+- **F29**'s test reaches the check by building an entry that skipped validation. Through a
+  validated manifest the branch is unreachable, which is the first limit doing its job; the
+  test shows the second exists, not that anything gets to it.
+- F12 and F13 were re-measured after the dot rule moved into the pattern.
+
+### What CodeQL said about the write, and what was and was not changed
+
+CodeQL flagged the `os.open` that creates a generated file: "overly permissive mask in open
+sets file to world readable" (high). Traced, it is two different things:
+
+- **The creation mode** was 0644. Nothing needed that: the file is written by the host process
+  and only afterwards belongs to the workspace. It is now created 0600 and is private until its
+  content is complete (row F30).
+- **The final mode** is 0644 or 0755, set by `normalize_metadata` straight afterwards, and that
+  is unchanged and deliberate. §9.1 step 1 normalises every fixture file's mode, copied or
+  generated, and the container runs as a different uid that must be able to read its own
+  workspace; fixture content is also, by this project's own rule (§23), synthetic and committed
+  to a repository. A generated file that ended 0600 would be a fixture the skill cannot read.
+
+So the alert's literal statement — the file ends up world-readable on the host — remains true,
+as it is for every committed fixture file, which is created by `shutil.copyfile` and then
+`chmod`-ed to the same modes. That is the owner's to accept or change for fixtures as a whole;
+it is not specific to generated ones.
+
+### Not built, and not proven
+
+- **No live run has used a generated fixture.** The container test uses a scripted model.
+  Nothing here depends on the model, but it has not been observed.
+- **Case-insensitive host filesystems.** `A.txt` and `a.txt` are two files to the plan and one
+  to such a filesystem; the second write would fail on `O_EXCL` with an unhelpful error, and
+  the plan-based digest would describe a tree that cannot exist there. The capture
+  architecture already needs Linux and overlayfs, so this is stated, not handled.
+- **There is no way to repeat or copy a committed file**, and no filler that reads like prose
+  or code: `text` is a template and `bytes` is noise. Both are additive and were left out to
+  keep the first schema small.
+- **A nested `fixture.yaml` is ordinary content.** Only the root one is the manifest. In the
+  flat legacy layout, where a scenario's label matches no subdirectory and the whole
+  `evals/fixtures/` tree is the workspace, another fixture's manifest under a subdirectory is
+  copied in like any file — the legacy layout already copies the other fixtures whole.
+- **The limits are not operator-configurable.** A site that wants a 1 GiB fixture has no knob.
+  It would belong in `config.yaml`, never in the manifest.
+- **Planning reads the tree once per resolution and once per materialisation.** For a manifest
+  near the limits, generating content costs seconds per repetition; the source digest is
+  computed once per fixture per evaluation, not per plan.
