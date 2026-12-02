@@ -109,7 +109,7 @@ refused at the plan and again at the write, each proved without the other. A bad
 refuses where fixtures are resolved, before the first run; the real CLI exits 3 naming file
 and key. **Running it on a real container found a pre-existing gap:** the trace header's
 `sandbox.fixture_digest` (§11.1) had never been written — computed at materialisation, then
-dropped. It is written now. Twenty-nine reverts, twenty-nine red. Not proven: a live run with
+dropped. It is written now. Thirty reverts, thirty red. Not proven: a live run with
 a generated fixture, and behaviour on a case-insensitive host filesystem.
 
 **Before that: the runner image is pinned, and the lint refuses a mutable one.** The root cause of
@@ -1591,7 +1591,7 @@ commands exhaustively instead of counting them.
 | **§15 scanner delegation** — external scanners' SARIF ingested with `--scanner-sarif` (on `run` and `scan`), attributed by resolved path, graded by `security-severity`/level, merged into the `static` gate and `findings.sarif` (delegated rule descriptors); `gates.static.required_scanners` refuses a run missing one before the executor is built; Bellwether never runs a scanner | **done** |
 | **WP-17 `claude-code` adapter** — the real CLI runs headless *inside* the sandbox (`harness/claude_code.py`): its stream-json output is Plane A, its `PreToolUse`/`PostToolUse` hooks write to the host-owned sink FIFO and are cross-checked against stdout (`trace_inconsistency` on disagreement), its model calls leave only through the proxy carrying the sandbox-scoped token, telemetry is disabled and its hosts declared infrastructure; `Read`/`Write`/`Edit`/… map onto the same capabilities as api-loop's tools through one vocabulary table; trigger metrics are portable | **done** — proven offline against a real headless session of CLI 2.1.257 (golden fixture + a live local run where the binary is present); the in-container proof is the CI-only `test_execution_claude_code_docker.py` |
 
-3004 tests: 2919 offline, 85 under the `docker` mark (68 run locally, 17 CI-only skips with stated reasons; on CI the container job passes `--skips-are-failures`, so a skip there is a red build and not a count nobody reads — the earlier wording here, "all run on CI, zero skips", was false from #112 to #124). All green. These three numbers are asserted against a real collection in `tests/test_docs_accuracy.py` — this line drifted inside the very change that added a test against drifting prose numbers, which is argument enough.
+3005 tests: 2920 offline, 85 under the `docker` mark (68 run locally, 17 CI-only skips with stated reasons; on CI the container job passes `--skips-are-failures`, so a skip there is a red build and not a count nobody reads — the earlier wording here, "all run on CI, zero skips", was false from #112 to #124). All green. These three numbers are asserted against a real collection in `tests/test_docs_accuracy.py` — this line drifted inside the very change that added a test against drifting prose numbers, which is argument enough.
 
 ## The first independent-review round (twelve findings, at `592e309`)
 

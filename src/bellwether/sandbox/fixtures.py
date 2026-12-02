@@ -68,6 +68,8 @@ __all__ = [
 NORMALIZED_MTIME = 315_532_800
 
 FILE_MODE = 0o644
+#: The mode a generated file has while it is being written, before normalisation.
+_WRITING_MODE = 0o600
 EXECUTABLE_MODE = 0o755
 DIRECTORY_MODE = 0o755
 
@@ -350,8 +352,11 @@ def materialize_fixture(
                     )
                 ],
             )
+        # Created private to the host process. The mode the workspace is *meant* to have —
+        # 0644 or 0755, readable by the container's user, as §9.1 normalises every fixture
+        # file — is set by ``normalize_metadata`` below, once the content is complete.
         descriptor = os.open(
-            target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, FILE_MODE
+            target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, _WRITING_MODE
         )
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(file.content())

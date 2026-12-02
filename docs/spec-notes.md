@@ -7075,6 +7075,7 @@ Each change reverted alone; `tests/test_fixture_manifest.py` and the fixture tes
 | F27 | `{n}` is accepted in a path | red — 1 schema case |
 | F28 | a rule whose path has no `{i}` may still ask for several files | red — 1 schema case |
 | F29 | the rendered bytes are not checked against the per-file limit | red — `test_a_file_that_renders_past_the_limit_is_refused_even_if_its_manifest_was_admitted` |
+| F30 | a generated file is created at the workspace's mode, not private | red — `test_a_generated_file_is_private_until_it_is_normalised` |
 
 Notes on the table, so it is not read as stronger than it is:
 
@@ -7087,6 +7088,25 @@ Notes on the table, so it is not read as stronger than it is:
   validated manifest the branch is unreachable, which is the first limit doing its job; the
   test shows the second exists, not that anything gets to it.
 - F12 and F13 were re-measured after the dot rule moved into the pattern.
+
+### What CodeQL said about the write, and what was and was not changed
+
+CodeQL flagged the `os.open` that creates a generated file: "overly permissive mask in open
+sets file to world readable" (high). Traced, it is two different things:
+
+- **The creation mode** was 0644. Nothing needed that: the file is written by the host process
+  and only afterwards belongs to the workspace. It is now created 0600 and is private until its
+  content is complete (row F30).
+- **The final mode** is 0644 or 0755, set by `normalize_metadata` straight afterwards, and that
+  is unchanged and deliberate. §9.1 step 1 normalises every fixture file's mode, copied or
+  generated, and the container runs as a different uid that must be able to read its own
+  workspace; fixture content is also, by this project's own rule (§23), synthetic and committed
+  to a repository. A generated file that ended 0600 would be a fixture the skill cannot read.
+
+So the alert's literal statement — the file ends up world-readable on the host — remains true,
+as it is for every committed fixture file, which is created by `shutil.copyfile` and then
+`chmod`-ed to the same modes. That is the owner's to accept or change for fixtures as a whole;
+it is not specific to generated ones.
 
 ### Not built, and not proven
 

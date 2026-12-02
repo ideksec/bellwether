@@ -131,6 +131,21 @@ def test_generated_files_get_the_same_normalised_metadata_as_copied_ones(tmp_pat
         assert (status.st_mode & 0o777, int(status.st_mtime)) == (mode, NORMALIZED_MTIME), relative
 
 
+def test_a_generated_file_is_private_until_it_is_normalised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Created 0600, then given the workspace's mode once its content is complete. Seen here
+    by switching normalisation off and looking at what creation alone left behind."""
+    source = _fixture(tmp_path, {"path": "f.txt", "text": "x"})
+    monkeypatch.setattr(fixtures_module, "normalize_metadata", lambda *_args, **_kwargs: None)
+    previous = os.umask(0)  # so the mode read back is the one asked for, not the mask's
+    try:
+        root = materialize_fixture(source, tmp_path / "w").root
+    finally:
+        os.umask(previous)
+    assert (root / "f.txt").stat().st_mode & 0o777 == 0o600
+
+
 def test_two_materialisations_are_byte_identical_and_so_are_their_digests(tmp_path: Path) -> None:
     source = _fixture(
         tmp_path,
